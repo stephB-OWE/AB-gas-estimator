@@ -1,0 +1,490 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AB Gas Volume Estimator</title>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: Arial, sans-serif; background: #f5f5f5; color: #222; min-height: 100vh; padding: 2rem 1rem; }
+  .container { max-width: 720px; margin: 0 auto; background: #fff; border-radius: 10px; border: 1px solid #ddd; padding: 2rem; }
+  h1 { font-size: 22px; font-weight: 600; margin-bottom: 4px; color: #111; }
+  .subtitle { font-size: 13px; color: #666; margin-bottom: 1.5rem; line-height: 1.6; }
+  .customer-row { display: flex; align-items: center; gap: 10px; margin-bottom: 1.25rem; flex-wrap: wrap; }
+  .customer-row label { font-size: 13px; color: #555; white-space: nowrap; }
+  input[type=text] { font-size: 14px; padding: 6px 10px; border: 1px solid #ccc; border-radius: 6px; background: #fff; color: #222; width: 240px; }
+  input[type=text]:focus { outline: none; border-color: #1D9E75; box-shadow: 0 0 0 2px rgba(29,158,117,0.15); }
+  .metrics { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 12px; margin-bottom: 1.5rem; }
+  .metric { background: #f2f2f2; border-radius: 8px; padding: 0.9rem 1rem; }
+  .metric-label { font-size: 12px; color: #777; margin-bottom: 4px; }
+  .metric-value { font-size: 22px; font-weight: 600; color: #111; }
+  .metric-value.green { color: #1D9E75; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; margin-bottom: 1rem; }
+  th { text-align: left; font-size: 12px; font-weight: 600; color: #666; padding: 0 8px 8px 0; border-bottom: 1px solid #ddd; }
+  th:last-child { text-align: right; }
+  td { padding: 8px 8px 8px 0; border-bottom: 1px solid #eee; color: #222; vertical-align: middle; }
+  td:last-child { text-align: right; font-weight: 500; }
+  td.muted { color: #999; font-weight: 400; font-style: italic; }
+  input[type=number] { width: 100px; text-align: right; font-size: 14px; padding: 5px 8px; border: 1px solid #ccc; border-radius: 6px; background: #fffde7; color: #222; }
+  input[type=number]:focus { outline: none; border-color: #1D9E75; box-shadow: 0 0 0 2px rgba(29,158,117,0.15); }
+  .badge { display: inline-block; font-size: 10px; padding: 1px 7px; border-radius: 99px; margin-left: 5px; background: #e1f5ee; color: #0F6E56; font-weight: 600; }
+  .toolbar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 1.25rem; flex-wrap: wrap; gap: 8px; }
+  .btn-export { font-size: 13px; font-weight: 600; padding: 8px 18px; border-radius: 7px; border: 1px solid #1D9E75; background: #e1f5ee; color: #0F6E56; cursor: pointer; }
+  .btn-export:hover { background: #9FE1CB; }
+  .btn-export:disabled { opacity: 0.4; cursor: not-allowed; }
+  .btn-clear { font-size: 12px; color: #777; border: 1px solid #ddd; border-radius: 6px; padding: 5px 12px; background: transparent; cursor: pointer; }
+  .btn-clear:hover { background: #f5f5f5; }
+  .note { font-size: 12px; color: #888; margin-top: 1rem; line-height: 1.6; border-top: 1px solid #eee; padding-top: 0.9rem; }
+  .winter-yes { color: #1D9E75; }
+  .winter-no { color: #BA7517; }
+</style>
+</head>
+<body>
+<div class="container">
+  <div class="toolbar">
+    <h1>AB Gas Volume Estimator</h1>
+    <div style="display:flex;gap:8px;align-items:center;">
+      <button class="btn-clear" onclick="clearAll()">Clear</button>
+      <button class="btn-export" id="export-btn" onclick="exportXLSX()" disabled>Export to Excel</button>
+    </div>
+  </div>
+
+  <p class="subtitle">Enter GJ volumes from customer invoices — at least one winter month (Nov–Feb) required. The estimator extrapolates the full year using Alberta heat load factors.</p>
+
+  <div class="customer-row">
+    <label>Customer name (for filename):</label>
+    <input type="text" id="cust-name" placeholder="e.g. Acme Corp" oninput="recalc()">
+  </div>
+
+  <div class="metrics">
+    <div class="metric">
+      <div class="metric-label">Months entered</div>
+      <div class="metric-value" id="months-entered">0</div>
+    </div>
+    <div class="metric">
+      <div class="metric-label">Has winter month?</div>
+      <div class="metric-value" id="winter-check" style="font-size:16px;margin-top:4px;">—</div>
+    </div>
+    <div class="metric">
+      <div class="metric-label">Est. annual volume</div>
+      <div class="metric-value green" id="annual-vol">— GJ</div>
+    </div>
+  </div>
+
+  <table>
+    <thead>
+      <tr>
+        <th style="width:80px;">Month</th>
+        <th style="width:80px;">Heat load</th>
+        <th>Invoice GJ <span style="font-weight:400;font-style:italic;">(enter below)</span></th>
+        <th>Est. monthly GJ</th>
+      </tr>
+    </thead>
+    <tbody id="tbl-body"></tbody>
+  </table>
+
+  <p class="note">Heat load factors sourced from NRG Alberta Gas Volume Estimator. Base annual rate = sum of entered volumes &divide; sum of corresponding heat load weights. Use the Est. Annual Volume as the Contract Quantity on submission. Save one copy per customer and attach to contract.</p>
+</div>
+
+<script>
+const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+const HEAT   = [0.13,0.12,0.11,0.08,0.06,0.05,0.04,0.04,0.06,0.08,0.11,0.12];
+const WINTER = [0,1,10,11];
+let vals = Array(12).fill('');
+let lastAnnual = 0;
+let lastEst = Array(12).fill(0);
+
+function buildTable() {
+  const tbody = document.getElementById('tbl-body');
+  tbody.innerHTML = '';
+  MONTHS.forEach((m, i) => {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td><strong>${m}</strong>${WINTER.includes(i) ? '<span class="badge">W</span>' : ''}</td>
+      <td style="color:#888;">${HEAT[i].toFixed(2)}</td>
+      <td><input type="number" min="0" step="0.01" placeholder="—" id="v${i}" value="${vals[i]}" oninput="onInput(${i},this.value)"></td>
+      <td id="est${i}" class="muted">—</td>`;
+    tbody.appendChild(tr);
+  });
+}
+
+function onInput(i, v) { vals[i] = v; recalc(); }
+
+function recalc() {
+  const entered = vals.map((v,i) => ({i, v: parseFloat(v)})).filter(x => !isNaN(x.v) && x.v > 0);
+  const n = entered.length;
+  const hasWinter = entered.some(x => WINTER.includes(x.i));
+
+  document.getElementById('months-entered').textContent = n;
+  const wEl = document.getElementById('winter-check');
+  if (n === 0) {
+    wEl.textContent = '—';
+    wEl.className = 'metric-value';
+    wEl.style.fontSize = '16px';
+    wEl.style.marginTop = '4px';
+  } else if (hasWinter) {
+    wEl.textContent = 'Yes';
+    wEl.className = 'metric-value winter-yes';
+    wEl.style.fontSize = '16px';
+    wEl.style.marginTop = '4px';
+  } else {
+    wEl.textContent = 'No — add Nov–Feb';
+    wEl.className = 'metric-value winter-no';
+    wEl.style.fontSize = '13px';
+    wEl.style.marginTop = '4px';
+  }
+
+  if (n === 0) {
+    document.getElementById('annual-vol').textContent = '— GJ';
+    MONTHS.forEach((_,i) => {
+      const el = document.getElementById('est'+i);
+      el.textContent = '—';
+      el.className = 'muted';
+    });
+    document.getElementById('export-btn').disabled = true;
+    return;
+  }
+
+  const sumVol  = entered.reduce((s,x) => s+x.v, 0);
+  const sumHeat = entered.reduce((s,x) => s+HEAT[x.i], 0);
+  const base = sumVol / sumHeat;
+  let annual = 0;
+
+  MONTHS.forEach((_,i) => {
+    const e = entered.find(x => x.i === i);
+    const est = e ? e.v : base * HEAT[i];
+    lastEst[i] = est;
+    annual += est;
+    const el = document.getElementById('est'+i);
+    el.textContent = est.toFixed(2) + ' GJ';
+    el.className = e ? '' : 'muted';
+  });
+
+  lastAnnual = annual;
+  document.getElementById('annual-vol').textContent = annual.toFixed(1) + ' GJ';
+  document.getElementById('export-btn').disabled = false;
+}
+
+function clearAll() { vals = Array(12).fill(''); buildTable(); recalc(); }
+
+async function exportXLSX() {
+  const btn = document.getElementById('export-btn');
+  btn.disabled = true;
+  btn.textContent = 'Building...';
+
+  try {
+    const wb = XLSX.utils.book_new();
+    const ws = {};
+
+    const cell = (r, c, v, s) => {
+      const a = XLSX.utils.encode_cell({r, c});
+      ws[a] = { v, t: typeof v === 'number' ? 'n' : 's', s };
+    };
+
+    const bold14   = { font:{bold:true,name:'Arial',sz:14} };
+    const bold10   = { font:{bold:true,name:'Arial',sz:10} };
+    const norm10   = { font:{name:'Arial',sz:10} };
+    const ital10   = { font:{name:'Arial',sz:10,italic:true}, alignment:{wrapText:true} };
+    const yellow   = { fill:{fgColor:{rgb:'FFFF00'}}, font:{name:'Arial',sz:10}, border:{bottom:{style:'thin',color:{rgb:'CCCCCC'}}} };
+    const heatSt   = { font:{name:'Arial',sz:10}, alignment:{horizontal:'center'}, border:{bottom:{style:'thin',color:{rgb:'CCCCCC'}}} };
+    const greenEst = { fill:{fgColor:{rgb:'92D050'}}, font:{name:'Arial',sz:10}, alignment:{horizontal:'right'}, border:{bottom:{style:'thin',color:{rgb:'CCCCCC'}}} };
+    const rowLbl   = { font:{bold:true,name:'Arial',sz:10}, border:{bottom:{style:'thin',color:{rgb:'CCCCCC'}}} };
+    const sumLbl   = { font:{bold:true,name:'Arial',sz:10} };
+    const annVal   = { fill:{fgColor:{rgb:'92D050'}}, font:{bold:true,name:'Arial',sz:11}, alignment:{horizontal:'right'} };
+
+    cell(0, 0, 'Natural Gas Volume Estimator', bold14);
+
+    const custName = document.getElementById('cust-name').value.trim();
+    if (custName) {
+      cell(1, 0, 'Customer:', bold10);
+      cell(1, 1, custName, norm10);
+    }
+
+    cell(3, 0, 'Instructions:', bold10);
+    cell(4, 1, '- Use recent invoice(s); enter one to three monthly volumes in the yellow column', ital10);
+    cell(5, 1, '- Must use minimum one winter month Nov-Feb (summer months will be less accurate)', ital10);
+    cell(6, 1, "- Use Est. Annual Volume (green) as Contract Quantity and for each site's volume in Site Schedule", ital10);
+    cell(7, 1, '- Best practice: save worksheet for each customer and submit with contract', ital10);
+
+    cell(9, 0, 'Total Volumes:',    {font:{bold:true,name:'Arial',sz:10}});
+    cell(9, 1, 'Enter Volume below',{font:{bold:true,name:'Arial',sz:10}});
+    cell(9, 2, 'AB Heat Load',      {font:{bold:true,name:'Arial',sz:10}});
+    cell(9, 3, 'Estimated Volume',  {font:{bold:true,name:'Arial',sz:10}});
+
+    const entered = vals.map((v,i) => ({i, v: parseFloat(v)})).filter(x => !isNaN(x.v) && x.v > 0);
+
+    MONTHS.forEach((m, i) => {
+      const row = 10 + i;
+      cell(row, 0, m, rowLbl);
+      const e = entered.find(x => x.i === i);
+      cell(row, 1, e ? e.v : '', e ? yellow : {...yellow, fill:{fgColor:{rgb:'FFFDE7'}}});
+      cell(row, 2, HEAT[i], heatSt);
+      cell(row, 3, parseFloat(lastEst[i].toFixed(2)), greenEst);
+    });
+
+    const sumInv = entered.reduce((s,x) => s+x.v, 0);
+    const sumHL  = entered.reduce((s,x) => s+HEAT[x.i], 0);
+
+    cell(23, 0, 'Sum of invoices', sumLbl);
+    cell(23, 1, parseFloat(sumInv.toFixed(2)), sumLbl);
+    cell(23, 2, parseFloat(sumHL.toFixed(3)), sumLbl);
+
+    cell(24, 0, 'Est Annual Volume', {font:{bold:true,name:'Arial',sz:11}});
+    cell(24, 3, parseFloat(lastAnnual.toFixed(2)), annVal);
+
+    ws['!ref']  = XLSX.utils.encode_range({s:{r:0,c:0}, e:{r:24,c:3}});
+    ws['!cols'] = [{wch:22},{wch:22},{wch:14},{wch:18}];
+    ws['!merges'] = [{s:{r:0,c:0},e:{r:0,c:3}}];
+
+    XLSX.utils.book_append_sheet(wb, ws, 'Gas Estimator');
+
+    const xlsxBuffer = XLSX.write(wb, {type:'array', bookType:'xlsx'});
+
+    // --- Inject chart via JSZip ---
+    const zip = await JSZip.loadAsync(xlsxBuffer);
+
+    // Build chart XML with live data values in the cache
+    const ptEntries = lastEst.map((v,i) =>
+      `<c:pt idx="${i}"><c:v>${parseFloat(v.toFixed(4))}</c:v></c:pt>`).join('');
+
+    const chartXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"
+              xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+              xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <c:lang val="en-US"/>
+  <c:roundedCorners val="0"/>
+  <c:chart>
+    <c:title>
+      <c:tx><c:rich>
+        <a:bodyPr/>
+        <a:lstStyle/>
+        <a:p><a:pPr><a:defRPr b="1" sz="1100"/></a:pPr>
+          <a:r><a:rPr lang="en-US" b="1" sz="1100"/><a:t>Estimated Monthly Gas Volume (GJ)</a:t></a:r>
+        </a:p>
+      </c:rich></c:tx>
+      <c:overlay val="0"/>
+    </c:title>
+    <c:autoTitleDeleted val="0"/>
+    <c:plotArea>
+      <c:layout/>
+      <c:barChart>
+        <c:barDir val="col"/>
+        <c:grouping val="clustered"/>
+        <c:varyColors val="0"/>
+        <c:ser>
+          <c:idx val="0"/>
+          <c:order val="0"/>
+          <c:tx>
+            <c:strRef>
+              <c:f>'Gas Estimator'!$D$10</c:f>
+              <c:strCache><c:ptCount val="1"/><c:pt idx="0"><c:v>Estimated Volume</c:v></c:pt></c:strCache>
+            </c:strRef>
+          </c:tx>
+          <c:spPr>
+            <a:solidFill><a:srgbClr val="1D9E75"/></a:solidFill>
+            <a:ln><a:noFill/></a:ln>
+            <a:effectLst/>
+          </c:spPr>
+          <c:invertIfNegative val="0"/>
+          <c:cat>
+            <c:strRef>
+              <c:f>'Gas Estimator'!$A$11:$A$22</c:f>
+              <c:strCache>
+                <c:ptCount val="12"/>
+                <c:pt idx="0"><c:v>Jan</c:v></c:pt>
+                <c:pt idx="1"><c:v>Feb</c:v></c:pt>
+                <c:pt idx="2"><c:v>Mar</c:v></c:pt>
+                <c:pt idx="3"><c:v>Apr</c:v></c:pt>
+                <c:pt idx="4"><c:v>May</c:v></c:pt>
+                <c:pt idx="5"><c:v>Jun</c:v></c:pt>
+                <c:pt idx="6"><c:v>Jul</c:v></c:pt>
+                <c:pt idx="7"><c:v>Aug</c:v></c:pt>
+                <c:pt idx="8"><c:v>Sep</c:v></c:pt>
+                <c:pt idx="9"><c:v>Oct</c:v></c:pt>
+                <c:pt idx="10"><c:v>Nov</c:v></c:pt>
+                <c:pt idx="11"><c:v>Dec</c:v></c:pt>
+              </c:strCache>
+            </c:strRef>
+          </c:cat>
+          <c:val>
+            <c:numRef>
+              <c:f>'Gas Estimator'!$D$11:$D$22</c:f>
+              <c:numCache>
+                <c:formatCode>0.00</c:formatCode>
+                <c:ptCount val="12"/>
+                ${ptEntries}
+              </c:numCache>
+            </c:numRef>
+          </c:val>
+        </c:ser>
+        <c:axId val="100"/>
+        <c:axId val="101"/>
+      </c:barChart>
+      <c:catAx>
+        <c:axId val="100"/>
+        <c:scaling><c:orientation val="minMax"/></c:scaling>
+        <c:delete val="0"/>
+        <c:axPos val="b"/>
+        <c:numFmt formatCode="General" sourceLinked="0"/>
+        <c:tickLblPos val="nextTo"/>
+        <c:spPr><a:ln><a:solidFill><a:srgbClr val="CCCCCC"/></a:solidFill></a:ln></c:spPr>
+        <c:crossAx val="101"/>
+        <c:auto val="1"/>
+        <c:lblAlgn val="ctr"/>
+        <c:lblOffset val="100"/>
+        <c:noMultiLvlLbl val="0"/>
+      </c:catAx>
+      <c:valAx>
+        <c:axId val="101"/>
+        <c:scaling><c:orientation val="minMax"/></c:scaling>
+        <c:delete val="0"/>
+        <c:axPos val="l"/>
+        <c:numFmt formatCode="0.00" sourceLinked="0"/>
+        <c:tickLblPos val="nextTo"/>
+        <c:spPr><a:ln><a:solidFill><a:srgbClr val="CCCCCC"/></a:solidFill></a:ln></c:spPr>
+        <c:title>
+          <c:tx><c:rich><a:bodyPr rot="-5400000"/><a:lstStyle/>
+            <a:p><a:r><a:rPr lang="en-US"/><a:t>GJ</a:t></a:r></a:p>
+          </c:rich></c:tx>
+          <c:overlay val="0"/>
+        </c:title>
+        <c:crossAx val="100"/>
+        <c:crossBetween val="between"/>
+      </c:valAx>
+    </c:plotArea>
+    <c:legend>
+      <c:legendPos val="b"/>
+      <c:overlay val="0"/>
+    </c:legend>
+    <c:plotVisOnly val="1"/>
+    <c:dispBlanksAs val="gap"/>
+    <c:showDLblsOverMax val="0"/>
+  </c:chart>
+  <c:spPr>
+    <a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill>
+    <a:ln><a:solidFill><a:srgbClr val="CCCCCC"/></a:solidFill></a:ln>
+  </c:spPr>
+</c:chartSpace>`;
+
+    const chartRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+</Relationships>`;
+
+    const drawingXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"
+          xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+          xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+          xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart">
+  <xdr:twoCellAnchor moveWithCells="0" sizeWithCells="0">
+    <xdr:from><xdr:col>5</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>8</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>
+    <xdr:to><xdr:col>13</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>25</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>
+    <xdr:graphicFrame macro="">
+      <xdr:nvGraphicFramePr>
+        <xdr:cNvPr id="2" name="Chart 1"/>
+        <xdr:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></xdr:cNvGraphicFramePr>
+      </xdr:nvGraphicFramePr>
+      <xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm>
+      <a:graphic>
+        <a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart">
+          <c:chart r:id="rId1"/>
+        </a:graphicData>
+      </a:graphic>
+    </xdr:graphicFrame>
+    <xdr:clientData/>
+  </xdr:twoCellAnchor>
+</xdr:wsDr>`;
+
+    const drawingRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1"
+    Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart"
+    Target="../charts/chart1.xml"/>
+</Relationships>`;
+
+    // Add chart and drawing files
+    zip.file('xl/charts/chart1.xml', chartXml);
+    zip.file('xl/charts/_rels/chart1.xml.rels', chartRelsXml);
+    zip.file('xl/drawings/drawing1.xml', drawingXml);
+    zip.file('xl/drawings/_rels/drawing1.xml.rels', drawingRelsXml);
+
+    // Update sheet1.xml.rels — add drawing relationship
+    const sheetRelsPath = 'xl/worksheets/_rels/sheet1.xml.rels';
+    let sheetRelsXml = '';
+    const existingRels = zip.file(sheetRelsPath);
+    if (existingRels) {
+      sheetRelsXml = await existingRels.async('string');
+      const ids = [...sheetRelsXml.matchAll(/Id="rId(\d+)"/g)].map(m => parseInt(m[1]));
+      const nextId = ids.length ? Math.max(...ids) + 1 : 1;
+      const newRel = `<Relationship Id="rId${nextId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/>`;
+      sheetRelsXml = sheetRelsXml.replace('</Relationships>', newRel + '</Relationships>');
+    } else {
+      sheetRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/>
+</Relationships>`;
+    }
+    zip.file(sheetRelsPath, sheetRelsXml);
+
+    // Update sheet1.xml — add <drawing> element
+    const sheetFile = zip.file('xl/worksheets/sheet1.xml');
+    if (sheetFile) {
+      let sheetXml = await sheetFile.async('string');
+      const ids = [...sheetRelsXml.matchAll(/Id="(rId\d+)"[^>]*drawing/g)].map(m => m[1]);
+      const drawingRId = ids.length ? ids[ids.length-1] : 'rId1';
+      if (!sheetXml.includes('<drawing')) {
+        sheetXml = sheetXml.replace('</worksheet>', `<drawing r:id="${drawingRId}"/></worksheet>`);
+        if (!sheetXml.includes('xmlns:r=')) {
+          sheetXml = sheetXml.replace('<worksheet', '<worksheet xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"');
+        }
+      }
+      zip.file('xl/worksheets/sheet1.xml', sheetXml);
+    }
+
+    // Update [Content_Types].xml
+    const ctFile = zip.file('[Content_Types].xml');
+    if (ctFile) {
+      let ctXml = await ctFile.async('string');
+      const chartOverride = '<Override PartName="/xl/charts/chart1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>';
+      const drawOverride  = '<Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>';
+      if (!ctXml.includes('chart1.xml')) ctXml = ctXml.replace('</Types>', chartOverride + '</Types>');
+      if (!ctXml.includes('drawing1.xml')) ctXml = ctXml.replace('</Types>', drawOverride + '</Types>');
+      zip.file('[Content_Types].xml', ctXml);
+    }
+
+    // Generate final file and trigger download
+    const blob = await zip.generateAsync({
+      type: 'blob',
+      mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      compression: 'DEFLATE'
+    });
+
+    const custName2 = document.getElementById('cust-name').value.trim();
+    const fname = custName2
+      ? `NRG_Gas_Estimator_${custName2.replace(/\s+/g,'_')}.xlsx`
+      : 'NRG_Gas_Volume_Estimator.xlsx';
+
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fname;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+
+  } catch(err) {
+    alert('Export failed: ' + err.message);
+    console.error(err);
+  }
+
+  btn.disabled = false;
+  btn.textContent = 'Export to Excel';
+}
+
+buildTable();
+recalc();
+</script>
+</body>
+</html>
